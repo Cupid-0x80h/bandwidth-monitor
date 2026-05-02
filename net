@@ -1,0 +1,123 @@
+#!/usr/bin/bash
+
+declare -A DATA=()
+
+if [[ -z $NO_COLOR ]]; then
+	COLOR1=$'\e[31m'
+	COLOR2=$'\e[35m'
+	COLOR3=$'\e[36m'
+	DIM=$'\e[2m'
+	RST=$'\e[0m'
+else
+	COLOR1=
+	COLOR2=
+	COLOR3=
+	DIM=
+	RST=
+fi
+
+TITLE_FMT="$DIM%15s %15s %15s %15s$RST\\n"
+DATA_FMT="$COLOR3%15s$RST %15s %15s %15s\\n"
+
+fatel(){
+	echo '[FATEL]' "$@" >&2
+	exit 1
+}
+
+format-bits(){
+	local bits=$1
+
+	if ((bits>1000000)); then
+		echo "$((bits / 1000000)) mbps"
+	elif ((bits>1000)); then
+		echo "$((bits / 1000)) kbps"
+	else 
+		echo "$bits  bps"
+	fi
+}
+
+
+process-iface(){
+	local iface=$1
+	local rx_bytes=$2
+	local tx_bytes=$3
+	#check if we seend this interface before or not 
+	local old=${DATA[$iface]}
+
+	#store the new data 
+	DATA[$iface]="$rx_bytes $tx_bytes"
+
+	#stop here if we haven't seen this interface here
+	if [[ -z $old ]]; then
+		echo "> $iface old data not found"
+		return 1
+	fi
+
+	local old_rx_bytes old_tx_bytes
+	read -r old_rx_bytes old_tx_bytes <<< "$old"
+
+	local d_rx_bytes=$((rx_bytes - old_rx_bytes))
+	local d_tx_bytes=$((tx_bytes - old_tx_bytes))
+	local d_total_bytes=$((d_rx_bytes + d_tx_bytes))
+
+	local d_rx_bits=$((d_rx_bytes*8))
+	local d_tx_bits=$((d_tx_bytes*8))
+	local d_total_bits=$((d_total_bytes*8))
+
+	local rx=${ format-bits "$d_rx_bits"; }
+	local tx=${ format-bits "$d_tx_bits"; }
+	local total=${ format-bits "$d_total_bits"; }
+	#echo "$iface: $d_rx_bytes $d_tx_bytes $d_total_bytes"
+
+	printf "$DATA_FMT" "$iface" "$rx" "$tx" "$total" 
+
+}
+
+deinit-term(){
+	printf '\e[?1049l' #disable alternate buffer
+	printf '\e[?25h' #show the cursor
+}
+
+int-term(){
+	printf '\e[?1049h' #enable alternate buffer
+	printf '\e[?25l' #hide the cursor
+	printf '\e[H' #move cursor to home
+}
+
+main(){
+	trap deinit-term EXIT
+	init-term
+	
+	while true; do
+		printf '\e[H' #move cursor to home
+
+	#read proc file 
+		local -a lines
+		mapfile -t -s 2 lines < /proc/net/dev || fatel 'failed to read proc devices'
+		
+		echo
+		printf "$TITLE_FMT" "Interface" "Recive" "Transfmit" "Total"
+		echo "----------------------------------------------------------------------"
+		local line 
+		for line in "${lines[@]}"; do
+			#read -r iface rx_bytes _ _ _ _ _ _ _ tx_bytes _  <<< "$line"
+			local -a info
+			read -ra info <<< "$line"
+			
+			local iface=${info[0]}
+			local rx_bytes=${info[1]}
+			local tx_bytes=${info[9]}
+
+			iface=${iface%:} #remove colon from output 
+
+			process-iface "$iface" "$rx_bytes" "$tx_bytes"
+
+		done 
+		echo
+
+		sleep 1
+		
+	done
+}
+
+main"$@"
